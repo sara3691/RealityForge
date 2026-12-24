@@ -1,0 +1,5 @@
+# Optional multi-view engine. The local server itself uses only the standard library.
+numpy>=1.26,<3
+Pillow>=10
+pycolmap>=3.12,<4
+

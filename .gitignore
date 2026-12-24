@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.vercel/
+.venv/
+__pycache__/
+*.py[cod]
+yolo*.pt
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

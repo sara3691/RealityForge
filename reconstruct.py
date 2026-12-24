@@ -59,6 +59,8 @@ def orient(model, xyz):
     up = -np.mean([r[1] for r in rotations], axis=0)
     up /= max(np.linalg.norm(up), 1e-9)
     right = np.cross(rotations[0][2], up)
+    if np.linalg.norm(right) < 1e-6:
+        right = rotations[0][0] - np.dot(rotations[0][0], up) * up
     right /= max(np.linalg.norm(right), 1e-9)
     basis = np.stack([right, up, np.cross(right, up)])
     xyz = xyz @ basis.T

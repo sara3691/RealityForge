@@ -51,8 +51,11 @@ function batch(p){
   for(let i=0;i<a.length;i+=3)o.material.color.toArray(a,i)
   g.setAttribute('color',new T.BufferAttribute(a,3));parts.push(g);old.push(o)
  })
- old.forEach(o=>o.removeFromParent())
- if(parts.length)mesh(p,mergeGeometries(parts),new T.MeshStandardMaterial({vertexColors:true,roughness:.78}),0,0,0)
+ old.forEach(o=>{o.geometry.dispose();o.removeFromParent()})
+ if(parts.length){
+  mesh(p,mergeGeometries(parts),new T.MeshStandardMaterial({vertexColors:true,roughness:.78}),0,0,0)
+  parts.forEach(g=>g.dispose())
+ }
  return p
 }
 function shadow(p,x,z,w,d,y=.008){

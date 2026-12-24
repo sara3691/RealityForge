@@ -56,18 +56,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_data({'error': 'Not found'}, 404)
 
     def do_POST(self):
+        path = urlsplit(self.path).path
         origin = self.headers.get('Origin')
         if origin and urlsplit(origin).netloc != self.headers.get('Host'):
             return self.send_data({'error': 'Same origin only'}, 403)
-        length = int(self.headers.get('Content-Length', '0'))
-        if length <= 0 or length > (2048 if self.path.startswith('/presence/') else 48*1024**2):
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+        except ValueError:
+            return self.send_data({'error': 'Invalid Content-Length'}, 400)
+        if length <= 0 or length > (2048 if path.startswith('/presence/') else 48*1024**2):
             return self.send_data({'error': 'Request too large or empty'}, 413)
         try:
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError('Expected an object')
             now = time.monotonic()
-            if self.path == '/session':
+            if path == '/session':
                 if not isinstance(data.get('name'), str) or len(data['name']) > 100:
                     raise ValueError('Invalid title')
                 scan = data.get('data')
@@ -77,9 +81,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not 1 <= len(scan['parts']) <= 100:
                         raise ValueError('Invalid object count')
                     for part in scan['parts']:
+                        if not isinstance(part, dict):
+                            raise ValueError('Invalid part')
                         points = part['points']
                         if not isinstance(points, list) or len(points) % 6 or not all(
-                                isinstance(v, (int, float)) and math.isfinite(v) and abs(v) < 1e6 for v in points):
+                                not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and abs(v) < 1e6 for v in points):
                             raise ValueError('Invalid point data')
                 with lock:
                     prune(now)
@@ -88,14 +94,14 @@ class Handler(BaseHTTPRequestHandler):
                     rid = secrets.token_hex(8)
                     rooms[rid] = {'scene': data, 'people': {}, 'seen': now}
                 return self.send_data({'room': rid})
-            if re.fullmatch(r'/presence/[a-f0-9]{16}', self.path):
+            if re.fullmatch(r'/presence/[a-f0-9]{16}', path):
                 uid, pos = data['user'], data['position']
-                if not re.fullmatch('[0-9]{1,24}', uid) or len(pos) != 3 or not all(
-                        isinstance(v, (int, float)) and math.isfinite(v) for v in pos):
+                if not isinstance(uid, str) or not re.fullmatch('[0-9]{1,24}', uid) or not isinstance(pos, list) or len(pos) != 3 or not all(
+                        not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and abs(v) < 1e6 for v in pos):
                     raise ValueError('Invalid position')
                 with lock:
                     prune(now)
-                    room = rooms.get(self.path.split('/')[-1])
+                    room = rooms.get(path.split('/')[-1])
                     if not room:
                         return self.send_data({'error': 'Session expired'}, 404)
                     people = {key: pair for key, pair in room['people'].items() if now-pair[0] < 4}
@@ -105,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
                     room.update(people=people, seen=now)
                     result = {key: v[1] for key, v in people.items() if key != uid}
                 return self.send_data(result)
-            if self.path == '/reconstruct':
+            if path == '/reconstruct':
                 if not colmap_ready():
                     return self.send_data({'error': 'Install the Python scan dependencies first.'}, 503)
                 if not processor.acquire(blocking=False):

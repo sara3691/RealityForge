@@ -84,8 +84,8 @@ export async function processVideo(file,mode,baseline,fov,progress){
    return stereo(frames,can.width,can.height,baseline,fov)
   }
   progress('Reconstructing with COLMAP on the server…')
-  const res=await fetch('/reconstruct',{method:'POST',body:JSON.stringify({frames})})
-  const data=await res.json()
+  const res=await fetch('/reconstruct',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frames})})
+  const data=await res.json().catch(()=>({}))
   if(!res.ok)throw Error(data.error||'Reconstruction failed.')
   return data
  }finally{video.removeAttribute('src');video.load();URL.revokeObjectURL(url)}

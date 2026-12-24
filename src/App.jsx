@@ -16,6 +16,8 @@ function App(){
  const host=useRef(),api=useRef(),fileRef=useRef(),timer=useRef(),project=useRef()
  const [ui,set]=useState({mode:'Orbit',tool:'select',items:[],night:false})
  const [name,setName]=useState('Classroom 01'),[modal,show]=useState(''),[panel,open]=useState(''),[file,choose]=useState(null),[progress,busy]=useState(''),[err,error]=useState(''),[engine,method]=useState('quick'),[scan,scanned]=useState(null),[room,join]=useState(''),[people,count]=useState(0),[ready,status]=useState(false),[scale,known]=useState(''),[list,saveList]=useState([])
+ const progressRef=useRef('')
+ progressRef.current=progress
  const update=p=>{set(s=>({...s,...p}));if(p.message){clearTimeout(timer.current);timer.current=setTimeout(()=>set(s=>({...s,message:''})),3500)}}
  const toast=message=>update({message})
  const dialog=m=>{if(progress)return;show(m);open('');error('');choose(null)}
@@ -31,32 +33,36 @@ function App(){
   if(local)return
   const user=crypto.getRandomValues(new Uint32Array(2)).join('')
   let pending=false
-  a().share=async position=>{
+  const shareFn=async position=>{
    if(pending)return
    pending=true
    try{
-    const r=await fetch('/presence/'+id,{method:'POST',body:JSON.stringify({user,position})})
+    const r=await fetch('/presence/'+id,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user,position})})
     if(!r.ok)throw Error()
     const peers=await r.json()
-    if(!a().share)return
+    if(a().share!==shareFn)return
     a().others(peers);count(Object.keys(peers).length+1)
-   }catch{leave();toast('The shared session ended.')}finally{pending=false}
+   }catch{if(a().share===shareFn){leave();toast('The shared session ended.')}}finally{pending=false}
   }
+  a().share=shareFn
   join(id);history.replaceState(null,'','?room='+id)
  }
  useEffect(()=>{
   try{api.current=studio(host.current,update)}catch(e){console.error(e);error('WebGL 2 is required. Enable graphics acceleration and reload.');show('Graphics unavailable');return}
   const id=new URLSearchParams(location.search).get('room')
-  if(!local)fetch('/capabilities').then(r=>r.json()).then(c=>{
-   status(c.colmap)
-   if(id&&/^[a-f0-9]{16}$/.test(id))fetch('/session/'+id).then(r=>r.json()).then(({name,data})=>{change(data,name);connect(id)}).catch(()=>toast('This invite is no longer available.'))
+  if(!local)fetch('/capabilities').then(r=>{if(!r.ok)throw Error();return r.json()}).then(c=>{
+   status(Boolean(c.colmap))
+   if(id&&/^[a-f0-9]{16}$/.test(id))fetch('/session/'+id).then(r=>{if(!r.ok)throw Error();return r.json()}).then(({name,data})=>{if(typeof name!=='string')throw Error();change(data||null,name);connect(id)}).catch(()=>toast('This invite is no longer available.'))
   }).catch(()=>{})
-  window.addEventListener('keydown',e=>{if(e.key==='Escape')open('')})
+  const onKey=e=>{if(e.key==='Escape'){open('');if(!progressRef.current)show('')}}
+  window.addEventListener('keydown',onKey)
+  return ()=>{window.removeEventListener('keydown',onKey);clearTimeout(timer.current)}
  },[])
  async function startRoom(){
   try{
    busy('Creating session…')
-   const r=await fetch('/session',{method:'POST',body:JSON.stringify({name,data:project.current||null})})
+   const r=await fetch('/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,data:project.current||null})})
+   if(r.status===404)throw Error('Shared sessions need the local Python server (server.py).')
    if(!r.ok)throw Error('Session could not be created.')
    connect((await r.json()).room)
   }catch(e){error(e.message)}finally{busy('')}
@@ -78,7 +84,8 @@ function App(){
    busy('Preparing GLB…')
    const obj=await a().export()
    const link=document.createElement('a')
-   link.download=name+'.glb';link.href=URL.createObjectURL(obj);link.click()
+   const safeName=name.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').trim()||'RealityForge'
+   link.download=safeName+'.glb';link.href=URL.createObjectURL(obj);link.click()
    setTimeout(()=>URL.revokeObjectURL(link.href),30000);show('');toast('GLB export ready')
   }catch(e){error(e.message)}finally{busy('')}
  }
@@ -139,8 +146,8 @@ function App(){
  <h2>{modal}<Button label="Close" icon={X} disabled={!!progress} onClick={()=>dialog('')}/></h2>
  {modal==='New scan'&&<form onSubmit={generate}>
  <p>Turn a phone recording into a coloured 3D point cloud.</p>
- <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0])}}>
- <input ref={fileRef} type="file" accept="video/*" hidden onChange={e=>choose(e.target.files[0])}/>{file?<Video/>:<UploadCloud/>}
+ <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();const f=e.dataTransfer.files?.[0];if(f){choose(f);error('')}}}>
+ <input ref={fileRef} type="file" accept="video/*" hidden onChange={e=>{const f=e.target.files?.[0];if(f){choose(f);error('')}}}/>{file?<Video/>:<UploadCloud/>}
  <b>{file?file.name:'Drop a video or browse files'}</b><span>{file?Math.round(file.size/1024)+' KB · Click to change':'MP4, MOV or WebM · Use a short, steady clip'}</span></label>
  <label>Reconstruction<select value={engine} onChange={e=>method(e.target.value)}><option value="quick">Quick stereo · Local browser</option><option value="colmap" disabled={!ready}>COLMAP · {ready?'Multi-view':'Python setup required'}</option></select></label>
  {engine==='quick'?<><p>Slide the camera slowly to the right, keeping it level and facing forward. Use a textured, stationary subject. Avoid turning or zooming.</p>

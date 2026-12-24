@@ -55,6 +55,11 @@ export function studio(host,notify){
  const bounds=new T.Box3()
  let root,items=[],windows=[],active=null,mode='Orbit',tool='select',night=false,dirty=true,span=8,center=new V(),scan=false
  let measure=[],drag=null,previous=0,history=[],lastPresence=0,session=null,enclosure=null
+ function syncScale(){
+  control.minDistance=Math.min(.75,span*.2)
+  control.maxDistance=Math.max(span*10,control.minDistance*2)
+  ray.params.Points.threshold=span*.009
+ }
  function refresh(shadows=false){
   dirty=true
   if(shadows)renderer.shadowMap.needsUpdate=true
@@ -84,8 +89,8 @@ export function studio(host,notify){
  }
  function resize(){
   const {clientWidth:w,clientHeight:h}=host
+  if(!w||!h)return
   renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()
-  if(root&&mode==='Orbit')reset()
   refresh()
  }
  function lighting(v){
@@ -128,7 +133,7 @@ export function studio(host,notify){
   }
   scene.add(root);bounds.setFromObject(root,true);bounds.getCenter(center)
   if(!scan)center.set(0,1.03,0)
-  span=Math.max(...bounds.getSize(new V()).toArray(),.5);control.maxDistance=span*10
+  span=Math.max(...bounds.getSize(new V()).toArray(),.5);syncScale()
   setMode('Orbit');list();lighting(night)
  }
  function record(fn){history.push(fn);if(history.length>25)history.shift()}
@@ -137,21 +142,25 @@ export function studio(host,notify){
   o.userData.type=type
   o.position.copy(at);o.scale.setScalar(1/root.scale.x)
   if(replace){
-   o.rotation.copy(replace.rotation);root.remove(replace);items.splice(items.indexOf(replace),1)
+   if(replace.isPoints)o.position.y=0
+   o.rotation.copy(replace.rotation);root.remove(replace);const idx=items.indexOf(replace);if(idx>=0)items.splice(idx,1)
   }
   root.add(o);items.push(o)
-  record(()=>{root.remove(o);items.splice(items.indexOf(o),1);if(replace){root.add(replace);items.push(replace)}})
+  record(()=>{root.remove(o);const idx=items.indexOf(o);if(idx>=0)items.splice(idx,1);if(replace){root.add(replace);items.push(replace)}})
   setTool('select');select(o);list()
  }
  function edit(op,val){
   const o=active
-  if(op==='undo'){history.pop()?.();select(null);list();return}
+  if(op==='undo'){
+   if(!history.length)return
+   history.pop()?.();setTool('select');select(null);lighting(night);list();return
+  }
   if(!o)return
   if(op==='replace')return add(val,o.position,o)
   if(op==='delete'){
-   record(()=>{root.add(o);items.push(o)});items.splice(items.indexOf(o),1);root.remove(o);select(null)
+   record(()=>{root.add(o);items.push(o)});const idx=items.indexOf(o);if(idx>=0)items.splice(idx,1);root.remove(o);setTool('select');select(null)
   }else if(op==='rotate'){record(()=>o.rotation.y-=Math.PI/4);o.rotation.y+=Math.PI/4}
-  else if(op==='move'){tool='move';notify({tool});canvas.style.cursor='crosshair'}
+  else if(op==='move'){tool='move';notify({tool});canvas.style.cursor='crosshair';return}
   list()
  }
  function scaleTo(n){
@@ -162,20 +171,23 @@ export function studio(host,notify){
   root.scale.setScalar(old*n/d)
   function fit(){
    bounds.setFromObject(root,true);bounds.getCenter(center)
-   span=Math.max(...bounds.getSize(new V()).toArray());control.maxDistance=span*10
+   if(!scan)center.set(0,1.03*root.scale.x,0)
+   span=Math.max(...bounds.getSize(new V()).toArray(),.5);syncScale()
    clearMeasure();reset();list()
   }
   record(()=>{root.scale.setScalar(old);fit()});fit()
  }
  function cutRegion(e){
   rect.hidden=true
+  root.updateMatrixWorld(true)
   const b=canvas.getBoundingClientRect()
   const x0=(Math.min(e.clientX,drag.x)-b.left)*2/b.width-1
   const x1=(Math.max(e.clientX,drag.x)-b.left)*2/b.width-1
   const y0=1-(Math.max(e.clientY,drag.y)-b.top)*2/b.height
   const y1=1-(Math.min(e.clientY,drag.y)-b.top)*2/b.height
-  const v=new V(),picked=[],survivors=[],old=[]
+  const v=new V(),c=new T.Color(),picked=[],survivors=[],old=[]
   for(const obj of root.children.filter(o=>o.isPoints&&!o.userData.type)){
+   obj.updateMatrix()
    const {position,color}=obj.geometry.attributes
    const rest=[]
    for(let i=0;i<position.count;i++){
@@ -183,7 +195,8 @@ export function studio(host,notify){
     const x=v.x,y=v.y,z=v.z
     v.applyMatrix4(root.matrixWorld).project(camera)
     const arr=v.z<1&&v.z>-1&&v.x>=x0&&v.x<=x1&&v.y>=y0&&v.y<=y1?picked:rest
-    arr.push(x,y,z,color.getX(i)*255,color.getY(i)*255,color.getZ(i)*255)
+    c.fromBufferAttribute(color,i).convertLinearToSRGB()
+    arr.push(x,y,z,c.r*255,c.g*255,c.b*255)
    }
    old.push(obj)
    if(rest.length)survivors.push(cloud(rest,obj.material.size))
@@ -191,7 +204,7 @@ export function studio(host,notify){
   if(picked.length<18)return notify({message:'Drag a box around unlabelled scan points.'})
   const o=cloud(picked,old[0].material.size);o.userData.type='Scan region'
   old.forEach(p=>root.remove(p));root.add(o,...survivors);items.push(o)
-  record(()=>{root.remove(o,...survivors);items.splice(items.indexOf(o),1);root.add(...old)})
+  record(()=>{root.remove(o,...survivors);const idx=items.indexOf(o);if(idx>=0)items.splice(idx,1);root.add(...old)})
   setTool('select');select(o);lighting(night);list()
  }
  function pick(e){
@@ -203,9 +216,9 @@ export function studio(host,notify){
    let point=ray.ray.intersectPlane(new T.Plane(new V(0,1,0),0),new V())
    if(scan&&hit)point=hit.point.clone()
    if(!point||point.distanceTo(center)>span)return notify({message:'Choose a position closer to the scene.'})
-   point=root.worldToLocal(point);point.y=0
-   if(tool==='place')add(api.pending,point)
-   else if(active){const o=active,prev=o.position.clone();record(()=>o.position.copy(prev));o.position.copy(point);setTool('select');list()}
+   point=root.worldToLocal(point)
+   if(tool==='place'){point.y=0;add(api.pending,point)}
+   else if(active){const o=active,prev=o.position.clone();point.y=o.isPoints?o.position.y:0;record(()=>o.position.copy(prev));o.position.copy(point);setTool('select');list()}
    return
   }
   if(tool==='measure'){
@@ -232,34 +245,38 @@ export function studio(host,notify){
   if(e.type==='keydown'){
    if(e.code==='Escape'){if(mode==='Walk')setMode('Orbit');else{setTool('select');select(null)}}
    if(e.code==='Delete')edit('delete')
-   if(e.code==='KeyZ'&&(e.ctrlKey||e.metaKey))edit('undo')
+   if(e.code==='KeyZ'&&(e.ctrlKey||e.metaKey)&&!e.shiftKey){e.preventDefault();edit('undo')}
   }
  }
  window.addEventListener('keydown',key);window.addEventListener('keyup',key)
  window.addEventListener('blur',()=>Object.keys(keys).forEach(k=>keys[k]=false))
  canvas.addEventListener('pointerdown',e=>{
+  if(tool==='region'&&e.button!==0)return
+  if(drag)return
   drag={x:e.clientX,y:e.clientY,id:e.pointerId}
   if(mode==='Walk'||tool==='region')canvas.setPointerCapture(e.pointerId)
  })
  canvas.addEventListener('pointermove',e=>{
-  if(drag&&tool==='region'){
+  if(!drag||e.pointerId!==drag.id)return
+  if(tool==='region'){
    const r=canvas.getBoundingClientRect()
    rect.hidden=false
    Object.assign(rect.style,{left:Math.min(drag.x,e.clientX)-r.left+'px',top:Math.min(drag.y,e.clientY)-r.top+'px',width:Math.abs(drag.x-e.clientX)+'px',height:Math.abs(drag.y-e.clientY)+'px'})
    return
   }
-  if(!drag||mode!=='Walk')return
+  if(mode!=='Walk')return
   camera.rotation.order='YXZ'
   camera.rotation.y-=(e.clientX-drag.x)*.005
   camera.rotation.x=T.MathUtils.clamp(camera.rotation.x-(e.clientY-drag.y)*.005,-1.5,1.5)
   drag.x=e.clientX;drag.y=e.clientY;refresh()
  })
  canvas.addEventListener('pointerup',e=>{
-  if(drag&&tool==='region'){cutRegion(e);drag=null;return}
-  if(mode==='Orbit'&&drag&&e.button===0&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5)pick(e)
+  if(!drag||e.pointerId!==drag.id)return
+  if(tool==='region'){cutRegion(e);drag=null;return}
+  if(mode==='Orbit'&&e.button===0&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5)pick(e)
   drag=null
  })
- canvas.addEventListener('pointercancel',()=>{drag=null;rect.hidden=true})
+ canvas.addEventListener('pointercancel',e=>{if(!drag||e.pointerId!==drag.id)return;drag=null;rect.hidden=true})
  control.addEventListener('change',()=>refresh())
  function step(dt){
   const v=new V((keys.KeyD||keys.ArrowRight?1:0)-(keys.KeyA||keys.ArrowLeft?1:0),0,(keys.KeyS||keys.ArrowDown?1:0)-(keys.KeyW||keys.ArrowUp?1:0))
@@ -267,7 +284,8 @@ export function studio(host,notify){
   v.normalize().applyQuaternion(camera.quaternion);v.y=0;v.normalize()
   const p=camera.position.addScaledVector(v,dt*2.3)
   if(!scan){
-   p.x=T.MathUtils.clamp(p.x,-3.91,4.11);p.z=T.MathUtils.clamp(p.z,-3.39,3.62)
+   const s=root.scale.x
+   p.x=T.MathUtils.clamp(p.x,-3.91*s,4.11*s);p.z=T.MathUtils.clamp(p.z,-3.39*s,3.62*s)
   }
   refresh()
  }
@@ -302,11 +320,20 @@ export function studio(host,notify){
    return new Blob([bin],{type:'model/gltf-binary'})
   },
   async vr(){
+   if(session)return
    if(!navigator.xr||!await navigator.xr.isSessionSupported('immersive-vr'))throw Error('Use an immersive WebXR headset on localhost or HTTPS.')
    const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']})
-   session=s;renderer.xr.enabled=true;setMode('Walk');rig.position.copy(camera.position);rig.position.y=0;camera.position.set(0,0,0)
-   s.addEventListener('end',()=>{session=null;renderer.xr.enabled=false;rig.position.set(0,0,0);setMode('Orbit')})
-   await renderer.xr.setSession(s)
+   try{
+    renderer.xr.enabled=true
+    await renderer.xr.setSession(s)
+    session=s;setMode('Walk');rig.position.copy(camera.position);rig.position.y=0;camera.position.set(0,0,0)
+    notify({mode:'VR'})
+    s.addEventListener('end',()=>{session=null;renderer.xr.enabled=false;rig.position.set(0,0,0);setMode('Orbit')})
+   }catch(e){
+    session=null;renderer.xr.enabled=false;rig.position.set(0,0,0);setMode('Orbit')
+    await s.end().catch(()=>{})
+    throw e
+   }
   },
   others(positions){
    for(const [id,obj] of peers)if(!positions[id]){disposeGraph(obj);peers.delete(id)}
